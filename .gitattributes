@@ -1,0 +1,13 @@
+# Line-ending rules. Text files are stored normalized; working copies follow the platform default,
+# except files that Linux tools inside containers read directly, which must keep LF everywhere
+# (a CRLF checkout on Windows would otherwise break them).
+* text=auto
+
+# Shell scripts executed by bash/sh inside containers (agent egress filter, PostgreSQL init/entrypoint).
+*.sh text eol=lf
+
+# Compose environment file: COMPOSE_FILE and project name must not carry a trailing carriage return.
+deploy/.env text eol=lf
+
+# PostgreSQL host-based authentication rules, mounted read-only into the database containers.
+*.conf text eol=lf

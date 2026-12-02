@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Representative protected MCP server "operations-mcp": synthetic workloads only (no host access).
+       Reachable only from the Broker; authenticates the Broker's Vault-issued API key. -->
+  <PropertyGroup>
+    <RootNamespace>SecureMcp.ProtectedServers.Operations</RootNamespace>
+    <AssemblyName>OperationsMcp</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SecureMcp.ServiceDefaults\SecureMcp.ServiceDefaults.csproj" />
+  </ItemGroup>
+</Project>

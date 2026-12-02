@@ -1,0 +1,72 @@
+# Persistence (ADR-10.01, 11.03): one PostgreSQL 19 instance with the platform database (Governance and
+# Broker schemas) and the separate Keycloak database; plus an ISOLATED synthetic target database used only
+# by inventory-mcp and Vault's database secrets engine. TLS is mandatory (pg_hba allows hostssl only).
+x-logging: &logging
+  driver: local
+  options: { max-size: "10m", max-file: "3", mode: non-blocking, max-buffer-size: "4m" }
+
+services:
+  postgres:
+    image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    entrypoint: ["/bin/bash", "/opt/tls-entrypoint.sh"]
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/var/lib/postgresql/tls/tls.crt", "-c", "ssl_key_file=/var/lib/postgresql/tls/tls.key",
+              "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256", "-c", "max_connections=120"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+    secrets: [postgres_superuser_password, governance_db_password, governance_migrator_password, broker_db_password, broker_migrator_password, keycloak_db_password, evidence_reader_password]
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./config/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./config/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./config/postgres/tls-entrypoint.sh:/opt/tls-entrypoint.sh:ro
+      - ./certs/postgres:/run/tls-src:ro
+    networks: [gov_db_net, broker_db_net, identity_db_net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    read_only: true
+    tmpfs: ["/var/run/postgresql:size=8m", "/tmp:size=64m"]
+    mem_limit: 768m
+    pids_limit: 256
+    logging: *logging
+    restart: unless-stopped
+
+  inventory-db:
+    image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    entrypoint: ["/bin/bash", "/opt/tls-entrypoint.sh"]
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/var/lib/postgresql/tls/tls.crt", "-c", "ssl_key_file=/var/lib/postgresql/tls/tls.key",
+              "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "password_encryption=scram-sha-256", "-c", "max_connections=40"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/inventory_superuser_password
+      POSTGRES_DB: inventory
+    secrets: [inventory_superuser_password, inventory_vault_admin_password]
+    volumes:
+      - inventorydata:/var/lib/postgresql
+      - ./config/inventory-db/init:/docker-entrypoint-initdb.d:ro
+      - ./config/inventory-db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./config/postgres/tls-entrypoint.sh:/opt/tls-entrypoint.sh:ro
+      - ./certs/inventory-db:/run/tls-src:ro
+    networks: [inv_target_net, vault_target_net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d inventory -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    read_only: true
+    tmpfs: ["/var/run/postgresql:size=8m", "/tmp:size=32m"]
+    mem_limit: 256m
+    pids_limit: 128
+    logging: *logging
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  inventorydata:

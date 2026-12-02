@@ -1,0 +1,111 @@
+# Observability (ADR-12): Jaeger v2 (OTLP traces, Badger storage), Prometheus (OTLP metrics receiver +
+# native scrapes), Loki (structured logs) and Grafana (dashboards, managed alerts, Keycloak sign-in).
+# Producers reach the backends only through per-producer telemetry networks, so telemetry connectivity
+# never makes two application workloads adjacent. Diagnostic telemetry is never security evidence.
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "3", mode: non-blocking, max-buffer-size: "4m" }
+
+services:
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    command: ["--config", "/etc/jaeger/config.yaml"]
+    volumes:
+      - ./config/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+      # The image declares /tmp as a world-writable volume; mounting the named volume there gives the
+      # non-root Jaeger user a writable, persistent Badger directory without a separate init container.
+      - jaeger-data:/tmp
+    ports: ["127.0.0.1:16686:16686"]
+    networks: [edge_jaeger_net, tel_gateway_net, tel_governance_net, tel_broker_net, tel_ops_net, tel_inv_net, tel_backend_net]
+    user: "10001:10001"
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    <<: *hardening
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d",
+              "--storage.tsdb.retention.size=1GB", "--web.enable-otlp-receiver"]
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./certs/ca/ca.crt:/etc/prometheus/ca.crt:ro
+      - ./secrets/opa_metrics_token:/etc/prometheus/opa_metrics_token:ro
+      - prometheus-data:/prometheus
+    networks: [tel_gateway_net, tel_governance_net, tel_broker_net, tel_ops_net, tel_inv_net, tel_agent_net, tel_backend_net, scrape_opa_net, scrape_vault_net, scrape_keycloak_net]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    <<: *hardening
+
+  loki:
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./config/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    networks: [tel_gateway_net, tel_governance_net, tel_broker_net, tel_ops_net, tel_inv_net, tel_backend_net]
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 384m
+    pids_limit: 128
+    <<: *hardening
+
+  grafana:
+    image: grafana/grafana:13.0.12@sha256:28476aa8096cd8d0f658a05a443b605fffb450e57f444335216175d604cfd23d
+    environment:
+      GF_SERVER_PROTOCOL: https
+      GF_SERVER_CERT_FILE: /etc/grafana/tls/tls.crt
+      GF_SERVER_CERT_KEY: /etc/grafana/tls/tls.key
+      GF_SERVER_ROOT_URL: https://localhost:3000/
+      GF_SECURITY_ADMIN_USER: breakglass-admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: Keycloak
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: grafana
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE: /run/secrets/grafana_client_secret
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email roles
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://keycloak.localhost:8443/realms/secure-mcp/protocol/openid-connect/auth
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://keycloak:8443/realms/secure-mcp/protocol/openid-connect/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: https://keycloak:8443/realms/secure-mcp/protocol/openid-connect/userinfo
+      GF_AUTH_GENERIC_OAUTH_TLS_CLIENT_CA: /etc/grafana/ca.crt
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      # Only platform operators may sign in; everyone else is refused (strict role mapping).
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "contains(realm_access.roles[*], 'platform-operator') && 'Editor' || ''"
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_STRICT: "true"
+      GF_AUTH_GENERIC_OAUTH_ALLOW_ASSIGN_GRAFANA_ADMIN: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # No background plugin downloads (read-only root filesystem, no internet dependency).
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+    secrets: [grafana_admin_password, grafana_client_secret]
+    volumes:
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./certs/grafana:/etc/grafana/tls:ro
+      - ./certs/ca/ca.crt:/etc/grafana/ca.crt:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [edge_grafana_net, tel_backend_net, grafana_identity_net]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    mem_limit: 256m
+    pids_limit: 128
+    <<: *hardening
+
+volumes:
+  jaeger-data:
+  prometheus-data:
+  loki-data:
+  grafana-data:

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Published, versioned internal contracts and narrow technical primitives (canonical JSON, digests).
+       Contains no business rules and no privileged implementation, so every application may reference it. -->
+  <PropertyGroup>
+    <RootNamespace>SecureMcp.Contracts</RootNamespace>
+  </PropertyGroup>
+</Project>

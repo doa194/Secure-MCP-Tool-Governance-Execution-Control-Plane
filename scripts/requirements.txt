@@ -1,0 +1,3 @@
+# Trusted operator tooling dependencies (host side only; never installed into workloads).
+# cryptography: local CA / TLS certificates and Ed25519 audit checkpoint signatures.
+cryptography==51.0.0

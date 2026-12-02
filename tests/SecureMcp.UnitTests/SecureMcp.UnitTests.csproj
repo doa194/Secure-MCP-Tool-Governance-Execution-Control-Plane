@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Fast, infrastructure-free tests of pure security logic: canonical encoding, intent and audit
+       hashing, tool contracts, policy-result interpretation, the recovery interlock and the agent's
+       deterministic controller (driven by synthetic model responses). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);MCPEXP002;MEAI001;CA1707;CA2007</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SecureMcp.Contracts\SecureMcp.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\SecureMcp.Governance\SecureMcp.Governance.csproj" />
+    <ProjectReference Include="..\..\src\SecureMcp.Agent\SecureMcp.Agent.csproj" />
+    <ProjectReference Include="..\..\src\SecureMcp.ServiceDefaults\SecureMcp.ServiceDefaults.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,4 @@
+{
+  "roots": ["securemcp", "system"],
+  "metadata": { "name": "secure-mcp-governance-policy", "decision_contract_version": 1 }
+}

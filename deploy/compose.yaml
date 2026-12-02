@@ -1,0 +1,5 @@
+# Root of the single local Compose product (ADR-11.01). The effective project is the merge of the files
+# listed in COMPOSE_FILE (deploy/.env): networks, secrets, persistence, security services, core applications,
+# protected workloads, observability and (profile "agent") the demonstration agent.
+# Lifecycle is driven by trusted host tooling: python scripts/manage.py <command>.
+name: secure-mcp-governance

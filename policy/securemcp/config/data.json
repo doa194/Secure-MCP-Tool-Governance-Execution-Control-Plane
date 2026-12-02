@@ -1,0 +1,27 @@
+{
+  "roles": {
+    "requester": {
+      "tools": ["operations.get_workload_status", "inventory.get_stock"],
+      "environments": ["staging"]
+    },
+    "operator": {
+      "tools": ["operations.get_workload_status", "operations.restart_workload"],
+      "environments": ["staging"]
+    },
+    "inventory-clerk": {
+      "tools": ["inventory.get_stock", "inventory.adjust_stock"],
+      "environments": ["staging"]
+    }
+  },
+  "reviewers": {
+    "environments": ["staging"],
+    "max_risk": "high"
+  },
+  "prohibited": {
+    "agent_environments": ["production"]
+  },
+  "constraints": {
+    "restart_min_grace_seconds": 5,
+    "adjust_stock_high_risk_threshold": 100
+  }
+}

@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+.git/
+.venv/
+deploy/
+docs/
+evidence/
+backups/
+scripts/
+scenarios/
+policy/
+tests/
+**/*.user

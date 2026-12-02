@@ -1,0 +1,51 @@
+# Demonstration agent (profile "agent"). The agent joins the network namespace of agent-egress, which
+# installs a default-deny packet filter BEFORE the agent starts (ADR-11.02 #5, 11.04 #3). agent-egress is
+# the only container with NET_ADMIN; the agent itself has no capabilities, no Docker access, no protected
+# credentials and no route to Broker, Governance, Vault, PostgreSQL, OPA or protected servers.
+services:
+  agent-egress:
+    image: secure-mcp/agent-egress:local
+    build: { context: ./images/agent-egress }
+    profiles: [agent]
+    networks: [agent_ingress_net, agent_identity_net, agent_inference_net, tel_agent_net]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:size=1m", "/run:size=1m"]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/egress-ready"]
+      interval: 3s
+      timeout: 2s
+      retries: 40
+    depends_on:
+      gateway: { condition: service_started }
+      keycloak: { condition: service_healthy }
+    mem_limit: 32m
+    pids_limit: 16
+    restart: unless-stopped
+    logging: { driver: local, options: { max-size: "1m", max-file: "2" } }
+
+  agent:
+    image: secure-mcp/agent:local
+    build: { context: .., dockerfile: deploy/images/dotnet.Dockerfile, args: { PROJECT: SecureMcp.Agent } }
+    profiles: [agent]
+    entrypoint: ["dotnet", "/app/SecureMcp.Agent.dll"]
+    command: ["chat"]
+    network_mode: "service:agent-egress"
+    stdin_open: true
+    tty: true
+    secrets: [agent_client_secret]
+    volumes: ["./certs/ca/ca.crt:/run/ca/ca.crt:ro", "./config/agent/scenarios:/scenarios:ro"]
+    depends_on:
+      agent-egress: { condition: service_healthy }
+    user: "1654:1654"
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    cpus: 0.75
+    pids_limit: 128
+    restart: "no"
+    logging: { driver: local, options: { max-size: "10m", max-file: "3" } }

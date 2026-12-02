@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- MCP Governance Gateway: governed virtual MCP server (official SDK, stateless Streamable HTTP).
+       It owns protocol handling and outcome mapping only: no registry, approvals, credentials or
+       protected-server access. Broker-only code is intentionally not referenced. -->
+  <PropertyGroup>
+    <RootNamespace>SecureMcp.Gateway</RootNamespace>
+    <!-- MCPEXP002: the SDK marks alternate tool results and custom request handlers (the low-level hooks the
+         Tasks extension adapter needs, ADR-04.07 #10) as evaluation APIs. Accepted deliberately and recorded
+         as a qualification risk; revisit on SDK upgrades. -->
+    <NoWarn>$(NoWarn);MCPEXP002</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="ModelContextProtocol.Extensions.Tasks" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SecureMcp.Contracts\SecureMcp.Contracts.csproj" />
+    <ProjectReference Include="..\SecureMcp.ServiceDefaults\SecureMcp.ServiceDefaults.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SecureMcp.UnitTests" />
+    <InternalsVisibleTo Include="SecureMcp.ComponentTests" />
+  </ItemGroup>
+</Project>

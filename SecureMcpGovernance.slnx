@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SecureMcp.Agent/SecureMcp.Agent.csproj" />
+    <Project Path="src/SecureMcp.Contracts/SecureMcp.Contracts.csproj" />
+    <Project Path="src/SecureMcp.ServiceDefaults/SecureMcp.ServiceDefaults.csproj" />
+    <Project Path="src/SecureMcp.Gateway/SecureMcp.Gateway.csproj" />
+    <Project Path="src/SecureMcp.Governance/SecureMcp.Governance.csproj" />
+    <Project Path="src/SecureMcp.Broker/SecureMcp.Broker.csproj" />
+    <Project Path="src/SecureMcp.ProtectedServers.Operations/SecureMcp.ProtectedServers.Operations.csproj" />
+    <Project Path="src/SecureMcp.ProtectedServers.Inventory/SecureMcp.ProtectedServers.Inventory.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SecureMcp.UnitTests/SecureMcp.UnitTests.csproj" />
+    <Project Path="tests/SecureMcp.IntegrationTests/SecureMcp.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

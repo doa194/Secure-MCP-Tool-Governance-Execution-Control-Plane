@@ -1,0 +1,12 @@
+# OPA runtime configuration. The policy bundle is loaded from the local, operator-controlled file under
+# the stable bundle name "securemcp", so decision provenance reports {"securemcp": {"revision": ...}} and
+# Governance/Broker can verify exactly which reviewed release is active. No remote bundle service, no
+# decision log upload and no status/discovery services are configured.
+bundles:
+  securemcp:
+    resource: file:///policy/active/securemcp.tar.gz
+    polling:
+      min_delay_seconds: 10
+      max_delay_seconds: 20
+decision_logs:
+  console: false

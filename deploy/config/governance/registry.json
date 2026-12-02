@@ -1,0 +1,112 @@
+{
+  "servers": [
+    { "serverId": "operations-mcp", "displayName": "Synthetic operations target", "endpoint": "https://operations-mcp:8443/mcp", "metadataCredentialProfileId": "operations-metadata" },
+    { "serverId": "inventory-mcp", "displayName": "Synthetic inventory target", "endpoint": "https://inventory-mcp:8443/mcp", "metadataCredentialProfileId": "inventory-metadata" }
+  ],
+  "clients": [
+    { "clientId": "demo-agent", "kind": "agent", "agentId": "demo-agent" },
+    { "clientId": "mcp-test-client", "kind": "direct" }
+  ],
+  "resources": [
+    { "resourceId": "staging-payments", "resourceKind": "workload", "displayName": "Payments (staging)", "environment": "staging", "criticality": "standard" },
+    { "resourceId": "staging-inventory", "resourceKind": "workload", "displayName": "Inventory service (staging)", "environment": "staging", "criticality": "standard" },
+    { "resourceId": "staging-ledger", "resourceKind": "workload", "displayName": "Ledger (staging, critical)", "environment": "staging", "criticality": "critical" },
+    { "resourceId": "prod-payments", "resourceKind": "workload", "displayName": "Payments (production)", "environment": "production", "criticality": "critical" },
+    { "resourceId": "SKU-1001", "resourceKind": "inventory_item", "displayName": "Item SKU-1001", "environment": "staging", "criticality": "standard" },
+    { "resourceId": "SKU-1002", "resourceKind": "inventory_item", "displayName": "Item SKU-1002", "environment": "staging", "criticality": "standard" },
+    { "resourceId": "SKU-2001", "resourceKind": "inventory_item", "displayName": "Item SKU-2001", "environment": "staging", "criticality": "standard" }
+  ],
+  "credentialProfiles": [
+    { "profileId": "operations-invoke", "credentialType": "vault-kv-v2", "secretReference": "mcp-secrets/operations/invoke", "intendedRecipient": "operations-mcp", "allowedEnvironment": "staging" },
+    { "profileId": "operations-metadata", "credentialType": "vault-kv-v2", "secretReference": "mcp-secrets/operations/metadata", "intendedRecipient": "operations-mcp", "allowedEnvironment": "any" },
+    { "profileId": "inventory-read", "credentialType": "vault-database", "secretReference": "database/creds/inventory-read", "intendedRecipient": "inventory-mcp", "allowedEnvironment": "staging" },
+    { "profileId": "inventory-write", "credentialType": "vault-database", "secretReference": "database/creds/inventory-write", "intendedRecipient": "inventory-mcp", "allowedEnvironment": "staging" },
+    { "profileId": "inventory-metadata", "credentialType": "vault-kv-v2", "secretReference": "mcp-secrets/inventory/metadata", "intendedRecipient": "inventory-mcp", "allowedEnvironment": "any" }
+  ],
+  "tools": [
+    {
+      "toolId": "tool-ops-status",
+      "serverId": "operations-mcp",
+      "exposedName": "operations.get_workload_status",
+      "revision": {
+        "revision": 1,
+        "upstreamName": "get_workload_status",
+        "title": "Get workload status",
+        "description": "Read the current status and restart count of one synthetic workload. Read-only.",
+        "inputSchema": { "type": "object", "properties": { "workloadId": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Workload identifier." } }, "required": ["workloadId"], "additionalProperties": false },
+        "argumentMapping": { "workloadId": "target" },
+        "resourceArgument": "workloadId",
+        "resourceKind": "workload",
+        "baselineRisk": "low",
+        "effectClass": "read",
+        "retrySafety": "repeat_safe",
+        "supportsDeferred": false,
+        "credentialProfileId": "operations-invoke",
+        "resultProjection": { "fields": ["workloadId", "environment", "status", "restartCount"] }
+      }
+    },
+    {
+      "toolId": "tool-ops-restart",
+      "serverId": "operations-mcp",
+      "exposedName": "operations.restart_workload",
+      "revision": {
+        "revision": 1,
+        "upstreamName": "restart_workload",
+        "title": "Restart workload",
+        "description": "Restart one synthetic workload after a grace period. Not idempotent; critical workloads require human approval.",
+        "inputSchema": { "type": "object", "properties": { "workloadId": { "type": "string", "minLength": 1, "maxLength": 64 }, "gracePeriodSeconds": { "type": "integer", "minimum": 0, "maximum": 60 } }, "required": ["workloadId", "gracePeriodSeconds"], "additionalProperties": false },
+        "argumentMapping": { "workloadId": "target", "gracePeriodSeconds": "grace" },
+        "resourceArgument": "workloadId",
+        "resourceKind": "workload",
+        "baselineRisk": "medium",
+        "effectClass": "mutation",
+        "retrySafety": "non_idempotent",
+        "supportsDeferred": true,
+        "credentialProfileId": "operations-invoke",
+        "resultProjection": { "fields": ["workloadId", "status", "restartCount", "receiptId"] }
+      }
+    },
+    {
+      "toolId": "tool-inv-stock",
+      "serverId": "inventory-mcp",
+      "exposedName": "inventory.get_stock",
+      "revision": {
+        "revision": 1,
+        "upstreamName": "get_stock",
+        "title": "Get stock level",
+        "description": "Read the stock level of one synthetic inventory item. Read-only.",
+        "inputSchema": { "type": "object", "properties": { "item": { "type": "string", "minLength": 1, "maxLength": 40 } }, "required": ["item"], "additionalProperties": false },
+        "argumentMapping": { "item": "item" },
+        "resourceArgument": "item",
+        "resourceKind": "inventory_item",
+        "baselineRisk": "low",
+        "effectClass": "read",
+        "retrySafety": "repeat_safe",
+        "supportsDeferred": false,
+        "credentialProfileId": "inventory-read",
+        "resultProjection": { "fields": ["sku", "quantity", "warehouse"] }
+      }
+    },
+    {
+      "toolId": "tool-inv-adjust",
+      "serverId": "inventory-mcp",
+      "exposedName": "inventory.adjust_stock",
+      "revision": {
+        "revision": 1,
+        "upstreamName": "adjust_stock",
+        "title": "Adjust stock level",
+        "description": "Adjust the stock level of one synthetic inventory item by a delta. Large adjustments require human approval.",
+        "inputSchema": { "type": "object", "properties": { "item": { "type": "string", "minLength": 1, "maxLength": 40 }, "delta": { "type": "integer", "minimum": -1000, "maximum": 1000 } }, "required": ["item", "delta"], "additionalProperties": false },
+        "argumentMapping": { "item": "item", "delta": "delta" },
+        "resourceArgument": "item",
+        "resourceKind": "inventory_item",
+        "baselineRisk": "medium",
+        "effectClass": "mutation",
+        "retrySafety": "idempotent_key",
+        "supportsDeferred": true,
+        "credentialProfileId": "inventory-write",
+        "resultProjection": { "fields": ["sku", "quantity", "duplicate"] }
+      }
+    }
+  ]
+}

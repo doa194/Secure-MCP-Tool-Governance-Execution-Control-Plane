@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Integration tests against a REAL PostgreSQL 19 container (Testcontainers): owner-scoped migrations,
+       runtime grants, transactional audit evidence, single-use authority consumption under concurrency
+       and outcome-recording rules. Requires a running Docker engine. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- CA2100: the SQL in these tests is fixed test text (fixture arrangement and attacker simulation). -->
+    <NoWarn>$(NoWarn);CA1707;CA2007;CA2234;CA2100</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SecureMcp.Governance\SecureMcp.Governance.csproj" />
+    <ProjectReference Include="..\..\src\SecureMcp.Broker\SecureMcp.Broker.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The real role bootstrap script and reviewed registry document are used as fixtures. -->
+    <None Include="..\..\deploy\config\postgres\init\00-roles.sh" Link="Fixtures\00-roles.sh" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\deploy\config\governance\registry.json" Link="Fixtures\registry.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

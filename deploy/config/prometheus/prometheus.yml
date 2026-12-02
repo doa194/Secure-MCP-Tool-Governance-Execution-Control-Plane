@@ -1,0 +1,38 @@
+# Prometheus: first-party .NET workloads push OTLP metrics (receiver enabled by flag); infrastructure and
+# the agent are scraped natively over dedicated networks (ADR-12.02 #6). No alert rules here: alerting is
+# Grafana-managed (ADR-12.05).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+otlp:
+  promote_resource_attributes: [service.name, service.version, deployment.environment]
+
+storage:
+  tsdb:
+    out_of_order_time_window: 30m
+
+scrape_configs:
+  - job_name: opa
+    scheme: https
+    tls_config: { ca_file: /etc/prometheus/ca.crt, server_name: opa }
+    authorization: { type: Bearer, credentials_file: /etc/prometheus/opa_metrics_token }
+    static_configs: [{ targets: ["opa:8181"] }]
+  - job_name: vault
+    scheme: https
+    metrics_path: /v1/sys/metrics
+    params: { format: [prometheus] }
+    tls_config: { ca_file: /etc/prometheus/ca.crt, server_name: vault }
+    static_configs: [{ targets: ["vault:8200"] }]
+  - job_name: keycloak
+    metrics_path: /metrics
+    static_configs: [{ targets: ["keycloak:9000"] }]
+  - job_name: agent
+    metrics_path: /metrics
+    static_configs: [{ targets: ["agent-egress:9464"] }]
+  - job_name: jaeger
+    static_configs: [{ targets: ["jaeger:8888"] }]
+  - job_name: loki
+    static_configs: [{ targets: ["loki:3100"] }]
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"] }]

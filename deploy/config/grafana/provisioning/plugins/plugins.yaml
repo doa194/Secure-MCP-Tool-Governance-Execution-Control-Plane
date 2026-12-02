@@ -1,0 +1,3 @@
+# No Grafana plugins are installed or provisioned; only the bundled Prometheus, Loki and Jaeger data sources are used.
+apiVersion: 1
+apps: []

@@ -1,0 +1,215 @@
+# Trust-boundary-aligned networks (ADR-11.02). Each network exists for one documented communication
+# purpose; memberships are listed per service. Fixed /24 subnets avoid Docker address-pool exhaustion.
+# Internal networks have no route to the host or internet. Non-internal ones are used only for host
+# publication (one edge network per published service) and for the agent's filtered inference path.
+networks:
+  agent_ingress_net:  # agent -> gateway (governed MCP)
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.1.0/24
+  agent_identity_net:  # agent -> keycloak (device sign-in)
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.2.0/24
+  agent_inference_net:  # agent -> host Ollama (non-internal; restricted by the agent egress filter)
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.213.3.0/24
+  governance_net:  # gateway -> governance internal contracts
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.4.0/24
+  broker_control_net:  # governance <-> broker owner contracts
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.5.0/24
+  gw_identity_net:  # gateway -> keycloak
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.6.0/24
+  gov_identity_net:  # governance -> keycloak
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.7.0/24
+  broker_identity_net:  # broker -> keycloak
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.8.0/24
+  gov_policy_net:  # governance -> opa
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.9.0/24
+  broker_policy_net:  # broker -> opa
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.10.0/24
+  gov_db_net:  # governance -> postgres
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.11.0/24
+  broker_db_net:  # broker -> postgres
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.12.0/24
+  identity_db_net:  # keycloak -> postgres
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.13.0/24
+  vault_net:  # broker -> vault
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.14.0/24
+  vault_identity_net:  # vault -> keycloak (JWT keys)
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.15.0/24
+  vault_target_net:  # vault -> inventory-db (dynamic credentials)
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.16.0/24
+  exec_ops_net:  # broker -> operations-mcp
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.17.0/24
+  exec_inv_net:  # broker -> inventory-mcp
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.18.0/24
+  inv_target_net:  # inventory-mcp -> inventory-db
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.19.0/24
+  tel_gateway_net:  # gateway telemetry push
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.20.0/24
+  tel_governance_net:  # governance telemetry push
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.21.0/24
+  tel_broker_net:  # broker telemetry push
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.22.0/24
+  tel_ops_net:  # operations-mcp telemetry push
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.23.0/24
+  tel_inv_net:  # inventory-mcp telemetry push
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.24.0/24
+  tel_agent_net:  # prometheus scrape of the agent metrics endpoint (pull only)
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.25.0/24
+  tel_backend_net:  # grafana -> prometheus/loki/jaeger
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.26.0/24
+  scrape_opa_net:  # prometheus -> opa metrics
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.27.0/24
+  scrape_vault_net:  # prometheus -> vault metrics
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.28.0/24
+  scrape_keycloak_net:  # prometheus -> keycloak metrics
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.29.0/24
+  grafana_identity_net:  # grafana -> keycloak (operator sign-in)
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.30.0/24
+  edge_keycloak_net:  # host loopback publication of keycloak
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.213.31.0/24
+  edge_gateway_net:  # host loopback publication of gateway
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.213.32.0/24
+  edge_governance_net:  # host loopback publication of governance management API
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.213.33.0/24
+  edge_grafana_net:  # host loopback publication of grafana
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.213.34.0/24
+  edge_jaeger_net:  # host loopback publication of jaeger UI
+    driver: bridge
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.213.35.0/24

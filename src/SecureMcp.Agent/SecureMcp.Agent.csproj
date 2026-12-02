@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Demonstration agent: one Microsoft Agent Framework agent backed by host-native Ollama (Gemma 4 E4B),
+       driven by a deterministic controller. It reaches protected capabilities ONLY through the governed
+       MCP Gateway and holds no downstream credentials, no Broker code and no policy authority. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SecureMcp.Agent</RootNamespace>
+    <NoWarn>$(NoWarn);MCPEXP002;MEAI001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Agents.AI" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <PackageReference Include="OllamaSharp" />
+    <PackageReference Include="ModelContextProtocol.Core" />
+    <PackageReference Include="ModelContextProtocol.Extensions.Tasks" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SecureMcp.ServiceDefaults\SecureMcp.ServiceDefaults.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SecureMcp.UnitTests" />
+  </ItemGroup>
+</Project>

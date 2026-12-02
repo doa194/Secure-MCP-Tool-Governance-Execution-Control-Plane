@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Representative protected MCP server "inventory-mcp" over an isolated synthetic stock database.
+       It holds NO database credential of its own: each call must carry a short-lived Vault-issued
+       database credential supplied by the Broker, so the target database enforces the scope. -->
+  <PropertyGroup>
+    <RootNamespace>SecureMcp.ProtectedServers.Inventory</RootNamespace>
+    <AssemblyName>InventoryMcp</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="Npgsql" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SecureMcp.ServiceDefaults\SecureMcp.ServiceDefaults.csproj" />
+  </ItemGroup>
+</Project>

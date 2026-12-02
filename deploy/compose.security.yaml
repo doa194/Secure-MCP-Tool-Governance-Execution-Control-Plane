@@ -1,0 +1,112 @@
+# Security infrastructure (ADR-06, 07, 09): Keycloak (identity), OPA (shared policy decision point) and
+# Vault (persistent single-node Raft, local-CA TLS, manual Shamir unseal, auditing enabled by bootstrap).
+x-logging: &logging
+  driver: local
+  options: { max-size: "10m", max-file: "3", mode: non-blocking, max-buffer-size: "4m" }
+
+services:
+  keycloak:
+    image: secure-mcp/keycloak:26.8.2
+    build: { context: ./images/keycloak }
+    entrypoint: ["/bin/bash", "-c"]
+    # Secrets are read from files and exported only into the Keycloak process environment.
+    command:
+      - >-
+        export KC_DB_PASSWORD="$$(cat /run/secrets/keycloak_db_password)"
+        KC_BOOTSTRAP_ADMIN_PASSWORD="$$(cat /run/secrets/keycloak_admin_password)";
+        exec /opt/keycloak/bin/kc.sh start --optimized --import-realm
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak?ssl=true&sslmode=verify-full&sslrootcert=/run/ca/ca.crt
+      KC_DB_USERNAME: keycloak
+      KC_HOSTNAME: https://keycloak.localhost:8443
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "false"
+      KC_HTTPS_CERTIFICATE_FILE: /run/tls/tls.crt
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /run/tls/tls.key
+      KC_HTTP_MANAGEMENT_SCHEME: http
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: bootstrap-admin
+      KC_LOG_CONSOLE_OUTPUT: json
+      # Troubleshooting knob: e.g. KC_LOG_LEVEL="INFO,org.keycloak.services:debug" when recreating keycloak.
+      KC_LOG_LEVEL: ${KC_LOG_LEVEL:-info}
+      JAVA_OPTS_KC_HEAP: "-XX:MaxRAMPercentage=65"
+    secrets: [keycloak_db_password, keycloak_admin_password]
+    volumes:
+      - ./certs/keycloak:/run/tls:ro
+      - ./certs/ca/ca.crt:/run/ca/ca.crt:ro
+      - ./.runtime/keycloak:/opt/keycloak/data/import:ro
+    ports: ["127.0.0.1:8443:8443"]
+    networks: [edge_keycloak_net, agent_identity_net, gw_identity_net, gov_identity_net, broker_identity_net, vault_identity_net, identity_db_net, grafana_identity_net, scrape_keycloak_net]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": \"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=64m", "/opt/keycloak/data:size=128m,uid=1000,gid=0,mode=0770"]
+    mem_limit: 1024m
+    pids_limit: 512
+    logging: *logging
+    restart: unless-stopped
+
+  opa:
+    image: openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d
+    user: "1000:1000"
+    # Token authentication + the bundle's system.authz policy: only evaluator tokens may query decisions,
+    # no client can write policies or data. The active bundle is replaced only by controlled activation.
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--tls-cert-file=/run/tls/tls.crt", "--tls-private-key-file=/run/tls/tls.key",
+              "--authentication=token", "--authorization=basic", "--log-level=info", "--config-file=/config/opa.yaml"]
+    env_file: [./.runtime/opa.env]
+    volumes:
+      - ./.runtime/opa/active:/policy/active:ro
+      - ./config/opa/opa.yaml:/config/opa.yaml:ro
+      - ./certs/opa:/run/tls:ro
+    networks: [gov_policy_net, broker_policy_net, scrape_opa_net]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    logging: *logging
+    restart: unless-stopped
+
+  vault:
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    # The image entrypoint adds development flags and loads /vault/config a second time; run the server
+    # binary directly with exactly one configuration file instead.
+    entrypoint: ["vault"]
+    command: ["server", "-config=/vault/config/vault.hcl"]
+    environment:
+      VAULT_ADDR: https://127.0.0.1:8200
+      VAULT_CACERT: /vault/tls/ca.crt
+    volumes:
+      - vault-data:/vault/file
+      - vault-audit:/vault/logs
+      - ./config/vault/vault.hcl:/vault/config/vault.hcl:ro
+      - ./certs/vault:/vault/tls:ro
+    networks: [vault_net, vault_identity_net, vault_target_net, scrape_vault_net]
+    healthcheck:
+      # Process health only: exit 0 = unsealed, 2 = sealed (still a running process), 1 = error.
+      test: ["CMD-SHELL", "vault status >/dev/null 2>&1; test $$? -ne 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 384m
+    pids_limit: 128
+    logging: *logging
+    restart: unless-stopped
+
+volumes:
+  vault-data:
+  vault-audit:

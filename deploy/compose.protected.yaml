@@ -1,0 +1,48 @@
+# Representative protected MCP workloads (ADR-01.01, 04.03). Reachable ONLY from the Broker on dedicated
+# execution networks; no host publication. operations-mcp keeps its synthetic target in memory;
+# inventory-mcp holds no database credential and uses per-call Vault-issued credentials from the Broker.
+x-hardening: &hardening
+  user: "1654:1654"
+  read_only: true
+  tmpfs: ["/tmp:size=16m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "3", mode: non-blocking, max-buffer-size: "4m" }
+
+services:
+  operations-mcp:
+    image: secure-mcp/operations-mcp:local
+    build: { context: .., dockerfile: deploy/images/dotnet.Dockerfile, args: { PROJECT: SecureMcp.ProtectedServers.Operations } }
+    entrypoint: ["dotnet", "/app/OperationsMcp.dll"]
+    environment:
+      Telemetry__OtlpTracesEndpoint: http://jaeger:4318/v1/traces
+      Telemetry__OtlpMetricsEndpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+      Telemetry__LokiUrl: http://loki:3100
+    secrets: [operations_invoke_key, operations_metadata_key]
+    volumes: ["./certs/operations-mcp:/run/tls:ro", "./certs/ca/ca.crt:/run/ca/ca.crt:ro"]
+    networks: [exec_ops_net, tel_ops_net]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 96
+    <<: *hardening
+
+  inventory-mcp:
+    image: secure-mcp/inventory-mcp:local
+    build: { context: .., dockerfile: deploy/images/dotnet.Dockerfile, args: { PROJECT: SecureMcp.ProtectedServers.Inventory } }
+    entrypoint: ["dotnet", "/app/InventoryMcp.dll"]
+    environment:
+      Telemetry__OtlpTracesEndpoint: http://jaeger:4318/v1/traces
+      Telemetry__OtlpMetricsEndpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+      Telemetry__LokiUrl: http://loki:3100
+    secrets: [inventory_metadata_key]
+    volumes: ["./certs/inventory-mcp:/run/tls:ro", "./certs/ca/ca.crt:/run/ca/ca.crt:ro"]
+    networks: [exec_inv_net, inv_target_net, tel_inv_net]
+    depends_on:
+      inventory-db: { condition: service_healthy }
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 96
+    <<: *hardening

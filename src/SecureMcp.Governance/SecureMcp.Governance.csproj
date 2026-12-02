@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Governance Service: modular monolith owning registry, delegation, policy coordination, risk,
+       human review, immutable intent, constrained execution authority and its audit stream. -->
+  <PropertyGroup>
+    <RootNamespace>SecureMcp.Governance</RootNamespace>
+    <UserSecretsId>disabled</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Npgsql.OpenTelemetry" />
+    <PackageReference Include="JsonSchema.Net" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SecureMcp.Contracts\SecureMcp.Contracts.csproj" />
+    <ProjectReference Include="..\SecureMcp.ServiceDefaults\SecureMcp.ServiceDefaults.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Modules\Resources\Documents\*.md" />
+    <InternalsVisibleTo Include="SecureMcp.UnitTests" />
+    <InternalsVisibleTo Include="SecureMcp.IntegrationTests" />
+  </ItemGroup>
+</Project>

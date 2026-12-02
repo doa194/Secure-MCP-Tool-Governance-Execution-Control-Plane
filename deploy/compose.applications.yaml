@@ -1,0 +1,108 @@
+# Core applications (ADR-02.01, 03.01): three separate deployments with distinct identities, networks and
+# credentials. Hardening baseline (ADR-11.03): non-root, read-only root filesystem, all capabilities
+# dropped, no-new-privileges, bounded memory/CPU/PIDs, no Docker socket or host mounts.
+x-hardening: &hardening
+  user: "1654:1654"
+  read_only: true
+  tmpfs: ["/tmp:size=32m"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "3", mode: non-blocking, max-buffer-size: "4m" }
+
+x-ca: &ca ./certs/ca/ca.crt:/run/ca/ca.crt:ro
+
+services:
+  governance-migrate:
+    image: secure-mcp/governance:local
+    profiles: [ops]
+    entrypoint: ["dotnet", "/app/SecureMcp.Governance.dll"]
+    command: ["migrate"]
+    secrets: [governance_migrator_password]
+    environment:
+      Database__MigratorPasswordFile: /run/secrets/governance_migrator_password
+    volumes: [*ca, "./certs/governance:/run/tls:ro"]
+    networks: [gov_db_net]
+    <<: *hardening
+    restart: "no"
+
+  broker-migrate:
+    image: secure-mcp/broker:local
+    profiles: [ops]
+    entrypoint: ["dotnet", "/app/SecureMcp.Broker.dll"]
+    command: ["migrate"]
+    secrets: [broker_migrator_password]
+    volumes: [*ca, "./certs/broker:/run/tls:ro"]
+    networks: [broker_db_net]
+    <<: *hardening
+    restart: "no"
+
+  governance:
+    image: secure-mcp/governance:local
+    build: { context: .., dockerfile: deploy/images/dotnet.Dockerfile, args: { PROJECT: SecureMcp.Governance } }
+    entrypoint: ["dotnet", "/app/SecureMcp.Governance.dll"]
+    environment:
+      Telemetry__OtlpTracesEndpoint: http://jaeger:4318/v1/traces
+      Telemetry__OtlpMetricsEndpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+      Telemetry__LokiUrl: http://loki:3100
+    secrets: [governance_client_secret, opa_governance_token, governance_db_password]
+    volumes:
+      - *ca
+      - ./certs/governance:/run/tls:ro
+      - ./config/governance/registry.json:/config/registry.json:ro
+      - ./.operator/interlock:/run/interlock:ro
+    ports: ["127.0.0.1:9443:9443"]
+    networks: [edge_governance_net, governance_net, broker_control_net, gov_identity_net, gov_policy_net, gov_db_net, tel_governance_net]
+    depends_on:
+      postgres: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 192
+    <<: *hardening
+
+  broker:
+    image: secure-mcp/broker:local
+    build: { context: .., dockerfile: deploy/images/dotnet.Dockerfile, args: { PROJECT: SecureMcp.Broker } }
+    entrypoint: ["dotnet", "/app/SecureMcp.Broker.dll"]
+    environment:
+      Telemetry__OtlpTracesEndpoint: http://jaeger:4318/v1/traces
+      Telemetry__OtlpMetricsEndpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+      Telemetry__LokiUrl: http://loki:3100
+    secrets: [broker_client_secret, opa_broker_token, broker_db_password]
+    volumes:
+      - *ca
+      - ./certs/broker:/run/tls:ro
+      - ./.operator/interlock:/run/interlock:ro
+    networks: [broker_control_net, broker_identity_net, broker_policy_net, broker_db_net, vault_net, exec_ops_net, exec_inv_net, tel_broker_net]
+    depends_on:
+      postgres: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 192
+    <<: *hardening
+
+  gateway:
+    image: secure-mcp/gateway:local
+    build: { context: .., dockerfile: deploy/images/dotnet.Dockerfile, args: { PROJECT: SecureMcp.Gateway } }
+    entrypoint: ["dotnet", "/app/SecureMcp.Gateway.dll"]
+    environment:
+      Gateway__PublicResource: https://localhost:7443/mcp
+      Telemetry__OtlpTracesEndpoint: http://jaeger:4318/v1/traces
+      Telemetry__OtlpMetricsEndpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+      Telemetry__LokiUrl: http://loki:3100
+    secrets: [gateway_client_secret]
+    volumes:
+      - *ca
+      - ./certs/gateway:/run/tls:ro
+    ports: ["127.0.0.1:7443:8443"]
+    networks: [edge_gateway_net, agent_ingress_net, governance_net, gw_identity_net, tel_gateway_net]
+    depends_on:
+      keycloak: { condition: service_healthy }
+    mem_limit: 384m
+    cpus: 0.75
+    pids_limit: 128
+    <<: *hardening

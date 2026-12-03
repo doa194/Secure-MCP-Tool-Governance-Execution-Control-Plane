@@ -1,52 +1,92 @@
 # Credentials and Vault
 
-Protected downstream credentials live only in HashiCorp Vault 2.2 and are handed to the Broker just in time
-for an approved execution. This page covers Vault's deployment, bootstrap, policies, credential types,
-operator access and custody material. The implementation is `scripts/secmcp_ops/vault.py`.
+> **In plain words:** the passwords and API keys of the protected systems live in a locked safe (Vault).
+> The safe opens only with two of three key pieces. Only the Broker can borrow a key, only for one job, and
+> database keys are created fresh for each job and destroyed afterwards. Nobody keeps a master key.
 
-## Deployment
+Implementation: `scripts/secmcp_ops/vault.py` (operator side) and
+`src/SecureMcp.Broker/Credentials/VaultCredentialProvider.cs` (Broker side).
 
-* Single node, integrated Raft storage on the `vault-data` volume, TLS with the project CA
-  ([`deploy/config/vault/vault.hcl`](../deploy/config/vault/vault.hcl)), no development mode, UI disabled.
-* `disable_mlock = true`: recommended with integrated storage; the container gets no `IPC_LOCK` capability.
-* Native **file audit device** at `/vault/logs/audit.log` (`vault-audit` volume); secret values are HMAC-ed.
-* Reachable only on `vault_net` (Broker), plus its own connections to Keycloak (JWT keys) and `inventory-db`
-  (dynamic credentials) and a scrape network for Prometheus.
-* The container runs the server binary directly (`vault server -config=…`); the image's development-oriented
-  entrypoint is bypassed so the configuration is loaded exactly once.
+## 1. Deployment
 
-## Bootstrap and custody
-
-| Step | Command | Result |
+| Setting | Value | Why |
 |---|---|---|
-| Initialize | `python scripts/manage.py vault-init` | 3 Shamir key shares, threshold 2, stored with the initial root token in `deploy/.operator/vault-init.json` (operator custody, never mounted into containers) |
-| Unseal | `python scripts/manage.py vault-unseal` | shares are sent as a JSON body on stdin to `sys/unseal` (never on a command line) |
-| Configure | `python scripts/manage.py vault-configure` | first run uses the initial root token **once**, then revokes it and any other root token |
+| Version | HashiCorp Vault 2.2.2, digest-pinned image | |
+| Storage | integrated Raft on the `vault-data` volume | persistent single node |
+| Listener | TLS with the project CA, minimum TLS 1.2 | |
+| UI | disabled | smaller attack surface |
+| `disable_mlock` | `true` | recommended with integrated storage; the container gets no `IPC_LOCK` capability |
+| Audit | native file device at `/vault/logs/audit.log` (`vault-audit` volume), secret values HMAC-ed | every request is recorded |
+| Telemetry | Prometheus format on `/v1/sys/metrics` | dashboard D04 and the "Vault sealed" alert |
+| Networks | `vault_net` (Broker), `vault_identity_net` (Keycloak JWKS), `vault_target_net` (inventory-db), `scrape_vault_net` (Prometheus) | |
+| Process | `vault server -config=/vault/config/vault.hcl` (the image's development-oriented entrypoint is bypassed) | configuration loaded exactly once |
+
+## 2. Bootstrap and custody
+
+| Step | Command | What happens |
+|---|---|---|
+| Initialize | `python scripts/manage.py vault-init` | Vault creates 3 Shamir key shares (threshold 2) and an initial root token, stored in `deploy/.operator/vault-init.json` — never mounted into a container |
+| Unseal | `python scripts/manage.py vault-unseal` | two shares are sent as a JSON body on stdin to `sys/unseal` inside the Vault container (never on a command line) |
+| Configure | `python scripts/manage.py vault-configure` | the first run uses the initial root token once, configures everything below, then revokes it and any other root token |
+
+```mermaid
+flowchart LR
+    I[vault-init] --> U[unseal with 2 of 3 shares]
+    U --> C1[configure with initial root token]
+    C1 --> X[revoke every root token]
+    X --> L[later: operator signs in through Keycloak<br/>15-minute vault-operator token]
+```
 
 After the first configuration, administration uses a **Keycloak-authenticated operator role**: the tooling
-signs in as `erin` (`governance-cli`, scope `aud-vault`) and logs in to Vault's `platform-operator` JWT role,
-which yields a 15 minute token with the `vault-operator` policy. No long-lived root token exists.
+signs in as `erin` through `governance-cli` with the `aud-vault` scope and logs in to Vault's
+`platform-operator` JWT role, receiving a 15-minute token with the `vault-operator` policy. The token is
+revoked at the end of each tooling command. No long-lived root token exists.
 
-In a real deployment the three key shares would be held by different custodians; here they sit in one file
-for a single-operator local setup (see [production-considerations.md](production-considerations.md)).
+Tokens are passed to `docker compose exec` through the environment (`-e VAULT_TOKEN` without a value), so
+they never appear in process argument lists.
 
-## Credential types
+## 3. Secrets engines
 
-| Profile | Vault source | Delivered to | Lifetime |
+### KV v2 at `mcp-secrets/`
+
+| Path | Field | Used for |
+|---|---|---|
+| `mcp-secrets/operations/invoke` | `api_key` | calling operations-mcp tools |
+| `mcp-secrets/operations/metadata` | `api_key` | listing operations-mcp tools (registry observation) |
+| `mcp-secrets/inventory/metadata` | `api_key` | listing inventory-mcp tools |
+
+Values come from `deploy/secrets/` and are written through stdin JSON.
+
+### Database secrets engine (`database/`)
+
+* Connection `inventory`: PostgreSQL plugin to `inventory-db` as `vault_admin` over TLS
+  (`sslmode=verify-full`, CA verified), SCRAM password authentication.
+* Immediately after configuration Vault **rotates** the `vault_admin` password, so only Vault knows it.
+
+| Role | Creates | Default / max TTL | Revocation |
 |---|---|---|---|
-| `operations-invoke` | KV v2 `mcp-secrets/data/operations/invoke` (field `api_key`) | operations-mcp as `Authorization: Bearer` | static, read per execution |
-| `operations-metadata` | KV v2 `mcp-secrets/data/operations/metadata` | operations-mcp (tool listing only) | static |
-| `inventory-read` | database role `inventory-read` → `IN ROLE inventory_reader` | inventory-mcp as `X-Target-Credential` | 5 min (max 10), revoked after use |
-| `inventory-write` | database role `inventory-write` → `IN ROLE inventory_writer` | inventory-mcp as `X-Target-Credential` | 5 min (max 10), revoked after use |
-| `inventory-metadata` | KV v2 `mcp-secrets/data/inventory/metadata` | inventory-mcp (tool listing only) | static |
+| `inventory-read` | `CREATE ROLE "{{name}}" WITH LOGIN PASSWORD … VALID UNTIL … IN ROLE inventory_reader` | 5 min / 10 min | `DROP ROLE IF EXISTS` |
+| `inventory-write` | the same with `IN ROLE inventory_writer` | 5 min / 10 min | `DROP ROLE IF EXISTS` |
 
-The database secrets engine connects to `inventory-db` as `vault_admin` over TLS (`sslmode=verify-full`) and
-immediately **rotates** that password, so only Vault knows it afterwards. Dynamic roles get a
-`VALID UNTIL` expiry and are dropped on revocation.
+`inventory_reader` may `SELECT`; `inventory_writer` may `SELECT`, `INSERT`, `UPDATE` on `items` and
+`adjustments`. Neither may do anything else.
 
-## Policies
+## 4. Credential profiles (Broker configuration)
 
-`broker-downstream` (attached to the Broker's JWT role):
+| Profile | Source | Delivered to | Delivery |
+|---|---|---|---|
+| `operations-invoke` | KV `operations/invoke` | operations-mcp | `Authorization: Bearer` |
+| `operations-metadata` | KV `operations/metadata` | operations-mcp | `Authorization: Bearer` |
+| `inventory-read` | database role `inventory-read` | inventory-mcp | `X-Target-Credential: user:password` |
+| `inventory-write` | database role `inventory-write` | inventory-mcp | `X-Target-Credential` |
+| `inventory-metadata` | KV `inventory/metadata` | inventory-mcp | `Authorization: Bearer` |
+
+The profile comes from the approved tool contract, never from the request. Credential objects print as
+redacted text, so they cannot leak through logs.
+
+## 5. Policies
+
+`broker-downstream` — attached to the Broker's JWT role:
 
 ```hcl
 path "mcp-secrets/data/operations/invoke"   { capabilities = ["read"] }
@@ -57,31 +97,68 @@ path "database/creds/inventory-write"       { capabilities = ["read"] }
 path "sys/leases/revoke/database/creds/inventory-*" { capabilities = ["update"] }
 ```
 
-`vault-operator` (attached to the `platform-operator` JWT role) can maintain audit devices, mounts, auth
-methods, policies, the database and JWT configuration, take Raft snapshots and run root generation, and can
-**write** protected secrets (rotation) but **cannot read** them back (verified: a read of
-`mcp-secrets/operations/invoke` with an operator token is denied).
+`vault-operator` — attached to the `platform-operator` JWT role. It can maintain audit devices, mounts, auth
+methods, policies, the database and JWT configuration, take Raft snapshots, list and revoke token
+accessors and run root-token generation. It can **write** protected secrets (rotation) but **cannot read**
+them: a read of `mcp-secrets/operations/invoke` with an operator token is denied (shown in
+[verification-evidence.md](verification-evidence.md)).
 
-## JWT authentication roles
+## 6. JWT authentication roles
 
-| Role | Bound audience | Bound claims | Policy | TTL |
+| Role | Bound audience | Bound claims | Policy | Token TTL |
 |---|---|---|---|---|
-| `execution-broker` | `vault` | `azp=execution-broker`, `principal_type=workload` | `broker-downstream` | 5 min (max 10) |
+| `execution-broker` | `vault` | `azp=execution-broker`, `principal_type=workload` | `broker-downstream` (no default policy) | 5 min (max 10) |
 | `platform-operator` | `vault` | `azp=governance-cli`, `principal_type=human`, realm role `platform-operator` | `vault-operator` | 15 min (max 30) |
 
-Vault validates tokens against Keycloak's JWKS (`https://keycloak:8443/...`, trusting the project CA) and
-requires the canonical issuer.
+Vault fetches Keycloak's signing keys from `https://keycloak:8443/realms/secure-mcp/protocol/openid-connect/certs`
+(trusting the project CA) and requires the canonical issuer.
 
-## Rotation
+## 7. One credential's life
 
-* Static keys: change the value in `deploy/secrets/` and run `vault-configure` (KV writes are idempotent),
-  then restart the protected server that reads the same secret file.
-* Database admin password: already rotated by Vault; `database/rotate-root/inventory` can be repeated.
-* Dynamic credentials need no rotation; they expire and are revoked after each execution.
+```mermaid
+sequenceDiagram
+    participant B as Broker
+    participant K as Keycloak
+    participant V as Vault
+    participant D as inventory-db
+    participant I as inventory-mcp
+    B->>K: client credentials (scope aud-vault)
+    K-->>B: workload JWT (aud vault)
+    B->>V: auth/jwt/login role=execution-broker
+    V-->>B: Vault token (broker-downstream, 5 min)
+    B->>V: read database/creds/inventory-read
+    V->>D: CREATE ROLE v-… VALID UNTIL …
+    V-->>B: username, password, lease id
+    B->>B: record cleanup obligation (pending)
+    B->>I: tools/call get_stock + X-Target-Credential
+    I->>D: connect as v-… (TLS) and query
+    I-->>B: result
+    B->>V: revoke lease
+    V->>D: DROP ROLE v-…
+    B->>B: cleanup obligation → revoked
+```
 
-## Root token generation (break-glass)
+## 8. Rotation
+
+| Secret | Procedure |
+|---|---|
+| Downstream API keys | edit the file in `deploy/secrets/`, run `python scripts/manage.py vault-configure`, restart the protected server that reads the same secret file |
+| Database admin password | already Vault-only; `database/rotate-root/inventory` may be repeated with an operator token |
+| Dynamic database logins | no rotation needed: they expire and are dropped after each execution |
+
+## 9. Root token generation (break-glass)
 
 Vault 2.x requires an authenticated caller for `sys/generate-root`. The `vault-operator` policy grants
-`sudo` on `sys/generate-root/*`, so an operator token plus two key shares can generate a new root token.
-This path is implemented (`vault.generate_root`) but is not wired to a CLI command and has not been
-exercised end to end with an operator token; treat it as a documented emergency procedure.
+`sudo` on `sys/generate-root/*`, so an operator token plus two key shares can generate a new root token
+(`vault.generate_root` in the tooling). This emergency path is implemented but not exercised end to end and
+has no CLI command.
+
+## 10. How it is verified
+
+| Behavior | Evidence |
+|---|---|
+| Broker obtains a dynamic login and revokes it | FN-02 (`cleanupStatus: completed`) |
+| Sealed Vault blocks execution | FT-04 |
+| No secret value or token anywhere in logs, traces, audit or the Vault audit log | CR-01 |
+| Operator cannot read protected secrets | operator read check in [verification-evidence.md](verification-evidence.md) |
+| Bootstrap from empty state initializes, unseals, configures and revokes root | clean-slate run in [verification-evidence.md](verification-evidence.md) |

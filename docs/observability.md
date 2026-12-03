@@ -1,96 +1,121 @@
 # Observability
 
-Telemetry helps operators see what the platform is doing. It is **diagnostic only**: it never grants
-authority and is never treated as security evidence (that is the audit chain, see
-[audit-and-evidence.md](audit-and-evidence.md)).
+> **In plain words:** traces show the path of each request through the services, metrics show numbers over
+> time, logs show individual events, and Grafana puts it all on dashboards with alerts. This helps people
+> understand what the platform is doing. It never decides anything and is never used as proof — that is
+> the audit chain's job ([audit-and-evidence.md](audit-and-evidence.md)).
 
-## Pipeline
+## 1. Pipeline
 
 ```mermaid
 flowchart LR
-    S[".NET services<br/>gateway, governance, broker,<br/>operations-mcp, inventory-mcp"] -- OTLP traces --> J[Jaeger v2]
-    S -- OTLP metrics --> P[Prometheus]
-    S -- Serilog JSON --> L[Loki]
-    A[agent :9464] -. scrape .-> P
-    I[OPA, Vault, Keycloak,<br/>Jaeger, Loki] -. scrape .-> P
-    G[Grafana] --> P
+    S[".NET services<br/>gateway · governance · broker ·<br/>operations-mcp · inventory-mcp"] -- "OTLP/HTTP traces" --> J[Jaeger 2.23]
+    S -- "OTLP/HTTP metrics" --> P[Prometheus 3.16]
+    S -- "Serilog JSON" --> L[Loki 3.7]
+    A["agent :9464"] -. scrape .-> P
+    I["OPA · Vault · Keycloak ·<br/>Jaeger · Loki · Prometheus"] -. scrape .-> P
+    G[Grafana 13] --> P
     G --> L
     G --> J
 ```
 
-| Signal | Producer side | Backend |
+| Signal | Producer side | Backend and retention |
 |---|---|---|
-| Traces | OpenTelemetry .NET 1.21, OTLP/HTTP to `jaeger:4318`; ASP.NET Core, HttpClient, Npgsql and custom activity sources | Jaeger 2.23 with persistent Badger storage (72 h span TTL) |
-| Metrics | OTLP/HTTP to Prometheus' OTLP receiver (cumulative temporality); infrastructure and the agent are scraped | Prometheus 3.16 (7 days / 1 GB retention) |
-| Logs | Serilog compact JSON to the console and to Loki | Loki 3.7 (7 days retention) |
+| Traces | OpenTelemetry .NET 1.21: ASP.NET Core, HttpClient, Npgsql and custom activity sources (`execution.process`, `execution.dispatch`, `governance.invocation`, …) | Jaeger 2.23, persistent Badger store, 72-hour span TTL |
+| Metrics | OTLP to Prometheus' OTLP receiver (cumulative temporality); infrastructure and the agent are scraped | Prometheus 3.16, 7 days / 1 GB |
+| Logs | Serilog compact JSON to the console and Loki | Loki 3.7, 7 days |
 
-Incoming trace context from MCP clients is ignored, so clients cannot choose trace ids or force sampling.
-Metric labels are bounded enumerations (outcome, effect, status); no user, invocation or resource ids
-become labels.
+Rules that keep telemetry safe:
 
-## Application metrics
+* Incoming trace context from MCP clients is **ignored** at the Gateway, so a client cannot choose trace
+  ids or force sampling. Outgoing internal calls propagate context normally.
+* Metric labels are bounded enumerations (outcome, effect, status). No user, invocation or resource id ever
+  becomes a label.
+* No tokens, secrets or tool payloads are logged; scenario CR-01 scans container logs and traces for
+  secret values and bearer tokens.
+
+## 2. Application metrics
 
 | Metric | Meaning |
 |---|---|
 | `governance_decisions_total{outcome}` | policy decisions; `ALLOW`/`DENY`/`APPROVAL_REQUIRED` are decisions, `unavailable`/`contract_invalid` are fail-closed technical failures |
-| `governance_decision_duration_seconds` | policy evaluation latency |
+| `governance_decision_duration_seconds` | policy evaluation latency (histogram) |
 | `governance_invocation_outcomes_total{outcome}` | governed outcomes |
 | `governance_approval_transitions_total{to}`, `governance_approval_pending` | review activity and backlog |
 | `governance_invocations_in_flight` | dispatched and not finished |
-| `broker_verifications_total{outcome}`, `broker_not_executed_total{category}` | independent verification results |
+| `broker_verifications_total{outcome}`, `broker_not_executed_total{category}` | independent verification |
 | `broker_dispatch_attempts_total{effect}`, `broker_effect_outcomes_total{effect}` | attempts and final effect classification |
-| `broker_executions_unknown_outcomes`, `broker_executions_pending_work` | uncertainty and backlog (from durable state) |
+| `broker_executions_unknown_outcomes`, `broker_executions_pending_work` | uncertainty and backlog, from durable state |
 | `broker_credential_acquisitions_total{status}`, `broker_credential_cleanup_total{status}`, `broker_credential_cleanup_pending` | Vault credential lifecycle |
-| `agent_runs_total`, `agent_function_proposals_total`, `agent_governed_outcomes_total{outcome}`, `inference_duration_seconds` | agent and local inference (scraped while the agent runs) |
+| `agent_runs_total`, `agent_function_proposals_total`, `agent_governed_outcomes_total{outcome}`, `inference_duration_seconds` | agent and local inference (scraped while an agent runs) |
 
-Plus standard `http_server_*`, `http_client_*`, `db_client_*`, `dotnet_*` and `aspnetcore_*` metrics.
+Plus the standard `http_server_*`, `http_client_*`, `db_client_*`, `dotnet_*`, `aspnetcore_*`,
+`vault_core_*`, `otelcol_*`, `loki_*` and `prometheus_*` series.
 
-## Dashboards (Grafana → folder "Secure MCP Governance")
+## 3. Dashboards (Grafana folder "Secure MCP Governance")
 
-| Dashboard | Shows |
+| Dashboard | Panels |
 |---|---|
-| D01 Platform Overview | scrape health, OTLP freshness, request rate, 5xx, p95 latency per service, decision mix, approvals, in-flight work, uncertainty |
-| D02 Governance & Security | valid decisions vs technical failures, outcomes, decision latency, approvals, Gateway 401/403/429 |
-| D03 Secure Execution & Credentials | verification, not-executed categories, attempts and effects, uncertainty, pending work, credential acquisition and cleanup |
-| D04 Dependencies & Resources | OPA/Vault/Keycloak health, Vault seal state, outbound latency and errors, PostgreSQL latency and connections, .NET CPU/memory/GC/thread pool |
-| D05 Agent & Local Inference | agent running state, runs, proposals, outcomes, inference duration (counts only, no content) |
-| D06 Observability & Evidence Health | scrape and OTLP freshness, Jaeger accepted/refused spans and export failures, Loki ingestion, Prometheus series |
+| **D01 Platform Overview** | how to read it; dependency scrape health; .NET telemetry age; request rate, 5xx and p95 latency per service; decision mix; pending approvals; in-flight invocations; uncertain outcomes |
+| **D02 Governance & Security** | valid decisions vs fail-closed failures; invocation outcomes; decision latency p95; approval transitions and backlog; Gateway authentication challenges, authorization failures, rate-limit rejections |
+| **D03 Secure Execution & Credentials** | verification results; not-executed categories; attempts and final effects; uncertain outcomes; pending Broker work; credential cleanup pending; Vault acquisitions; lease cleanup |
+| **D04 Dependencies & Resources** | OPA/Vault/Keycloak health; Vault unsealed; Keycloak heap; outbound latency and errors per target; PostgreSQL latency and connections; OPA latency; .NET memory, CPU, thread-pool queue, GC |
+| **D05 Agent & Local Inference** | agent running state; runs; proposals; mean inference duration; governed outcomes seen by the agent; inference requests — counts only, no content |
+| **D06 Observability & Evidence Health** | evidence-integrity note; scrape targets; OTLP freshness; Jaeger accepted/refused spans and export failures; Loki ingestion and flush failures; Prometheus series and scrape duration |
 
 Panels show "no data: no traffic, not running, or telemetry stale" instead of an empty graph, because zero
-and unknown are different things. Audit integrity is **not** a metric: it is verified with
-`manage.py audit-verify` and recorded in evidence packages.
+and unknown are different things. Audit integrity is deliberately **not** a metric; it is verified with
+`manage.py audit-verify`.
 
-Dashboards and alert rules are generated from one reviewed spec, `scripts/secmcp_ops/observability.py`:
+Dashboards and alert rules are generated from one reviewed specification,
+`scripts/secmcp_ops/observability.py`:
 
 ```powershell
-python scripts/manage.py observability-generate   # writes deploy/config/grafana/...
-python scripts/manage.py observability-validate   # evaluates all 61 queries on the live Prometheus
+python scripts/manage.py observability-generate
 ```
 
-Scenario OBS-01 fails if any query is invalid against the live metric names.
+```powershell
+python scripts/manage.py observability-validate
+```
 
-## Alerts (Grafana-managed)
+`observability-validate` evaluates all 61 dashboard and alert queries on the live Prometheus (through a
+throwaway, capability-free probe container on the telemetry backend network). Scenario OBS-01 fails if any
+query is invalid.
 
-| Alert | Severity | Condition |
-|---|---|---|
-| Vault sealed | critical | `vault_core_unsealed < 1` for 1 min |
-| Policy evaluation failing closed | warning | technical policy failures in the last 10 min |
-| Uncertain execution outcomes awaiting reconciliation | warning | `broker_executions_unknown_outcomes > 0` for 5 min |
-| Dynamic credential cleanup pending | warning | pending lease revocations for 10 min |
-| Approval backlog | warning | more than 10 pending approvals for 15 min |
-| Security dependency not scrapeable | warning | OPA, Vault or Keycloak down for 2 min |
-| Service telemetry stale | warning | a .NET service has not pushed metrics for 5 min |
-| Gateway server errors | warning | Gateway 5xx for 5 min |
+## 4. Alerts (Grafana-managed)
 
-Each alert links to its dashboard panel. No notification channel is configured; firing alerts are visible
-in Grafana's alerting view.
+| Alert | Severity | Condition | Linked panel |
+|---|---|---|---|
+| Vault sealed | critical | `vault_core_unsealed < 1` for 1 min | D04 "Vault unsealed" |
+| Policy evaluation failing closed | warning | technical policy failures in the last 10 min | D02 "Policy technical failures" |
+| Uncertain execution outcomes awaiting reconciliation | warning | `broker_executions_unknown_outcomes > 0` for 5 min | D03 "Uncertain outcomes" |
+| Dynamic credential cleanup pending | warning | pending lease revocations for 10 min | D03 "Credential cleanup pending" |
+| Approval backlog | warning | more than 10 pending approvals for 15 min | D02 "Pending approvals" |
+| Security dependency not scrapeable | warning | OPA, Vault or Keycloak down for 2 min | D04 "Scraped dependency health" |
+| Service telemetry stale | warning | a .NET service silent for 5 min | D06 ".NET OTLP freshness" |
+| Gateway server errors | warning | Gateway 5xx for 5 min | D01 "Server errors" |
 
-## Access
+No notification channel is configured; firing alerts are visible in Grafana's alerting view.
 
-* Grafana `https://localhost:3000`: sign in with Keycloak. Only users with the `platform-operator` realm role
-  are admitted (role Editor); everyone else is refused (scenario OBS-02). Anonymous access and sign-up are
-  disabled. A local break-glass administrator (`breakglass-admin`, password in
-  `deploy/secrets/grafana_admin_password`) exists for emergencies.
-* Jaeger UI `http://localhost:16686` and the Prometheus/Loki backends have **no authentication**; they are
-  reachable only from the host loopback (Jaeger) or internal networks. See
-  [limitations-and-open-decisions.md](limitations-and-open-decisions.md).
+## 5. Access
+
+| Endpoint | Access |
+|---|---|
+| Grafana `https://localhost:3000` | Keycloak sign-in; only `platform-operator` users are admitted (role Editor, strict role mapping); anonymous access and sign-up disabled; a local break-glass administrator `breakglass-admin` (password in `deploy/secrets/grafana_admin_password`) exists for emergencies |
+| Jaeger UI `http://localhost:16686` | host loopback only, **no authentication** |
+| Prometheus, Loki | internal networks only, **no authentication** |
+
+The unauthenticated backends are an open owner decision
+([limitations-and-open-decisions.md](limitations-and-open-decisions.md)).
+
+## 6. Useful questions and where to look
+
+| Question | Where |
+|---|---|
+| Is anything waiting for a human? | D01/D02 pending approvals |
+| Did something possibly happen without confirmation? | D03 uncertain outcomes; alert; `manage.py reconcile <invocationId>` |
+| Are denials policy decisions or outages? | D02 "valid decisions" vs "technical failures" |
+| Which service is slow? | D01 p95 per service, D04 outbound latency; Jaeger trace of the request |
+| Is Vault sealed? | D04, critical alert |
+| Is telemetry still arriving? | D06 freshness panels |
+| What exactly happened to operation X? | not telemetry: `GET /api/v1/admin/audit/operations/{id}` |

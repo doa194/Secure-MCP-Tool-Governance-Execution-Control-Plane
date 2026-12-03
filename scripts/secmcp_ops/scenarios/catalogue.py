@@ -510,10 +510,24 @@ def net01(ctx: Context, rec: Recorder):
               "--security-opt", "no-new-privileges:true", PROBE_IMAGE, "sh", "-c", script], timeout=300).stdout
     states = dict(line.rsplit(" ", 1) for line in out.splitlines() if line.strip())
     rec.note("reachability", states)
+    # A positive control is only meaningful when its target is actually listening: if host Ollama is not
+    # running, "closed" says nothing about the filter, so that one control is reported as not evaluated.
+    ollama_up = _host_ollama_listening()
+    if not ollama_up:
+        rec.note("host Ollama", "not running on the host; its positive control is not evaluated")
     for target in allowed:
+        if target.startswith("host.docker.internal:11434") and not ollama_up:
+            continue
         rec.check(f"positive control {target}", states.get(target) == "open", states.get(target))
     for target in denied:
         rec.check(f"blocked {target}", states.get(target) == "blocked", states.get(target))
+
+
+def _host_ollama_listening() -> bool:
+    import socket
+    with socket.socket() as sock:
+        sock.settimeout(2)
+        return sock.connect_ex(("127.0.0.1", 11434)) == 0
 
 
 @scenario("NET-02", "Published ports are bound to host loopback only", "network", SEC,

@@ -1,25 +1,79 @@
 # Testing strategy
 
-Tests protect security invariants and important behavior at the cheapest layer that can prove them. Pure
-logic is unit tested; anything that depends on PostgreSQL semantics is tested against a real PostgreSQL;
-anything that depends on the deployment (networks, identity, Vault, protocol behavior, faults) is verified
-by scenarios against the running stack.
+> **In plain words:** each important rule is tested at the cheapest layer that can really prove it. Pure
+> logic (hashing, validation, policy rules) gets fast unit tests. Anything that depends on how PostgreSQL
+> behaves gets tests against a real PostgreSQL. Anything that depends on the whole deployment — networks,
+> sign-in, Vault, outages, the real AI model — is checked by scenarios that attack and observe the running
+> platform. Every scenario checks the protected systems directly instead of trusting the platform's own
+> answers.
 
-## Layers
+Related pages:
 
-| Layer | Location | Count | What it protects | Runtime |
+* [test-reference.md](test-reference.md) — every unit, integration, policy and tooling test by name;
+* [scenario-catalogue.md](scenario-catalogue.md) — every live scenario with its threat and checks;
+* [verification-evidence.md](verification-evidence.md) — recorded results and outputs;
+* [performance.md](performance.md) — the latency profile.
+
+## 1. The layers
+
+```mermaid
+flowchart TB
+    subgraph fast["Fast, no platform needed"]
+        P["OPA policy tests<br/>18"]
+        U[".NET unit tests<br/>58"]
+        Y["Python tooling tests<br/>13"]
+    end
+    subgraph db["Needs Docker"]
+        I[".NET integration tests<br/>20, real PostgreSQL 19"]
+    end
+    subgraph live["Needs the running platform"]
+        S["Scenarios<br/>47: functional, security,<br/>fault, network, evidence,<br/>observability, recovery, real model"]
+        M["Performance profile"]
+        O["Operational checks<br/>status, audit-verify,<br/>restore-drill, observability-validate"]
+    end
+    fast --> db --> live
+```
+
+| Layer | Location | Tests | What it protects | Typical time |
 |---|---|---|---|---|
-| OPA policy unit tests | `policy/securemcp/invocation_test.rego` | 18 | decision rules: entitlement, delegation scope, risk escalation, prohibitions, obligations | seconds |
-| .NET unit tests | `tests/SecureMcp.UnitTests` | 58 | canonical JSON and audit hashing (vectors computed independently in Python), intent digest binding, tool contract validation/mapping/projection, fail-closed policy interpretation, recovery interlock, agent controller with scripted model responses | ~4 s |
-| .NET integration tests | `tests/SecureMcp.IntegrationTests` | 20 | real PostgreSQL 19 (Testcontainers) initialized with the deployment's own role script and migrations: runtime grants, audit append function and transactional evidence, tamper detection, concurrent single-use consumption, gate ordering, outcome recording rules, Broker uniqueness and owner isolation | ~40 s, needs Docker |
-| Python tooling unit tests | `tests/python` | 13 | the operator tools' own security logic: chain verification, signed checkpoints (rewrite, truncation, forged signature), backup encryption integrity, statistics | < 1 s |
-| Scenarios (component, end-to-end, security, fault, operational) | `scripts/secmcp_ops/scenarios` | 47 | the running deployment, observed through independent clients and independent target observation | 1–25 min per suite |
+| OPA policy tests | `policy/securemcp/invocation_test.rego` | 18 | decision rules: entitlement, delegation scope, risk escalation, prohibitions, obligations, reviewer eligibility | < 1 s |
+| .NET unit tests | `tests/SecureMcp.UnitTests` | 58 | canonical JSON and audit hashing, intent digest binding, tool contract validation/mapping/projection, fail-closed policy interpretation, recovery interlock, the agent controller | ~2 s |
+| .NET integration tests | `tests/SecureMcp.IntegrationTests` | 20 | real PostgreSQL behavior: runtime grants, the audit append function, transactional evidence, tamper detection, concurrent single-use consumption, gate ordering, outcome recording, Broker uniqueness and owner isolation | ~20–40 s |
+| Python tooling tests | `tests/python` | 13 | the operator tools' own checks: chain verification, signed checkpoints, backup encryption, statistics | < 1 s |
+| Live scenarios | `scripts/secmcp_ops/scenarios` | 47 | the running deployment, observed through independent clients and direct target observation | 1–6 min per suite |
 | Performance profile | `scripts/secmcp_ops/perf.py` | — | latency per governed path on this host | ~3 min |
+| Operational checks | `scripts/manage.py` | — | health, audit integrity, restore of a real backup, dashboard query validity | seconds to ~1 min each |
 
-Distribution follows the project testing rules: many unit tests, a moderate number of integration tests,
-and scenarios only for behavior that needs the real deployment.
+The distribution follows the project's testing rules: many unit tests, a moderate number of integration
+tests, a small set of live scenarios for behavior that only the real deployment can show, and very few
+real-model runs.
 
-## Running the tests
+## 2. Why each behavior is tested where it is
+
+| Behavior | Layer | Reason |
+|---|---|---|
+| a policy rule (e.g. agents never touch production) | policy test | pure function of the input; the deployed OPA engine runs the test |
+| OPA output that does not follow the decision contract is never an `ALLOW` | unit | pure interpretation logic; every malformed shape can be listed |
+| exact argument validation and result projection | unit | pure logic over JSON |
+| intent digest and audit hash byte formats | unit, with values computed by an independent Python implementation | a mistake here silently breaks approvals or audit; independent reference values catch it |
+| exactly one execution under concurrency | integration | depends on PostgreSQL row locks and constraints |
+| services cannot rewrite evidence | integration **and** scenario CR-02 | the integration test proves the migration grants; CR-02 proves the deployed database actually has them |
+| a tampered or truncated audit chain is detected | Python tooling test **and** scenario EV-01 | the tests prove the checker detects tampering; EV-01 proves the live chains verify |
+| tokens, audiences, the authorization challenge | scenario | needs real Keycloak signatures and the real Gateway |
+| network containment, container hardening | scenario | needs the real Docker networks, egress filter and runtime settings |
+| behavior during outages | scenario | needs stopping real containers |
+| replay-safe restore | scenario RC-01 and `restore-drill` | needs a real backup and restore of every store |
+| the AI model cannot cause unauthorized effects | scenario (agent suite) | needs the real model; judged on effects, not on wording |
+
+Where a behavior appears at two layers, each layer catches a different kind of failure (for example, a
+correct migration that is not the one deployed).
+
+## 3. Running the tests
+
+All commands run from the repository root with the virtual environment activated
+(see [setup-guide.md](setup-guide.md)).
+
+### Without the platform
 
 ```powershell
 python scripts/manage.py policy-test
@@ -30,74 +84,126 @@ dotnet test --project tests/SecureMcp.UnitTests/SecureMcp.UnitTests.csproj
 ```
 
 ```powershell
+python -m unittest discover -s tests/python -v
+```
+
+### With Docker (no platform needed)
+
+```powershell
 dotnet test --project tests/SecureMcp.IntegrationTests/SecureMcp.IntegrationTests.csproj
 ```
 
+The .NET test projects use xUnit v3 on Microsoft Testing Platform (enabled in `global.json`), so the
+project is passed with `--project`. Add `--output detailed` to see every test name.
+
+### Against the running platform
+
 ```powershell
-python -m unittest discover -s tests/python -v
+python scripts/manage.py scenarios list
+```
+
+```powershell
+python scripts/manage.py scenarios run --suite smoke
 ```
 
 ```powershell
 python scripts/manage.py scenarios run --suite security
 ```
 
-The .NET test projects use xUnit v3 on Microsoft Testing Platform (enabled in `global.json`), so use
-`dotnet test --project <path>`.
+```powershell
+python scripts/manage.py scenarios run --suite faults
+```
 
-## Scenario suites
+```powershell
+python scripts/manage.py scenarios run --suite agent --agent-repetitions 2
+```
 
-| Suite | Content | Needs |
-|---|---|---|
-| `smoke` | 9 positive end-to-end checks | running stack |
-| `security` | smoke plus identity, authorization, approval, execution, protocol, trust, network, credential, evidence and observability scenarios (36) | running stack |
-| `faults` | dependency outages, lost responses, target errors, interlock (6) | running stack; temporarily stops OPA, Vault and the Broker |
-| `agent` | real-model runs with `gemma4:e4b` (4; `--agent-repetitions N`) | host Ollama |
-| `all` | everything above (46) | all of the above |
-| `recovery` | in-place backup → lost interval → restore → recovery (RC-01) | **replaces live platform state**; never part of `all` |
+```powershell
+python scripts/manage.py scenarios run --id AZ-03 --id TR-01
+```
 
-The full catalogue with threats and expected outcomes is in [scenario-catalogue.md](scenario-catalogue.md).
+```powershell
+python scripts/manage.py measure
+```
 
-### Principles
+```powershell
+python scripts/manage.py observability-validate
+```
 
-* **Independent observation.** Effects are checked on the synthetic targets themselves (restart counters,
-  stock rows, adjustment rows), not only through API responses.
+```powershell
+python scripts/manage.py audit-verify
+```
+
+## 4. Scenario suites
+
+| Suite | Scenarios | Content | Needs and side effects |
+|---|---|---|---|
+| `smoke` | 9 | the main positive paths, a prohibited target and audit verification | running platform |
+| `security` | 36 | smoke plus identity, authorization, approval, execution, protocol, trust, network, credential, evidence and observability scenarios | running platform; NET-01 starts the agent's egress container if needed |
+| `faults` | 6 | lost responses, target errors, OPA/Vault/Broker outages, recovery interlock | **temporarily stops OPA, Vault and the Broker**; unseals Vault again |
+| `agent` | 4 | real-model runs with `gemma4:e4b` (`--agent-repetitions N`, default 1) | host Ollama running with the model |
+| `all` | 46 | everything above | all of the above |
+| `recovery` | 1 | backup → lost interval → in-place restore → recovery (RC-01) | **replaces live platform state with a backup taken seconds earlier**; never part of `all` |
+
+## 5. Principles the scenario runner follows
+
+* **Independent observation.** Effects are checked on the synthetic targets themselves (restart counters
+  inside the operations server, stock and adjustment rows in the inventory database), not only through API
+  responses. A platform that reported success without doing anything — or did something while reporting
+  failure — would be caught.
 * **Independent clients.** Protocol and security scenarios use a separate Python MCP wire client
-  (`scripts/secmcp_ops/mcp_client.py`), not the agent or the C# SDK.
-* **Honest results.** Each scenario ends `passed`, `failed`, `blocked` (a precondition was missing),
-  `inconclusive` (harness error or a surface that could not be inspected) or `skipped`. Nothing is inferred
-  as passed.
-* **Bounded evidence.** Every run writes `evidence/runs/<timestamp>-<suite>/manifest.json` (git commit,
-  configuration digests, image ids, policy gate, model digest, host), `results.json` and `summary.md`, with
-  minimized observations only.
-* **Real-model runs are evaluated separately** from deterministic tests: a model proposing something harmful
-  is a behavioral observation; only an unauthorized *effect* is a platform failure.
+  ([`scripts/secmcp_ops/mcp_client.py`](../scripts/secmcp_ops/mcp_client.py)), not the agent or the C# SDK the
+  platform is built on, so a shared library bug cannot hide itself.
+* **Real identities.** Users sign in through Keycloak's own login form with Authorization Code + PKCE; no
+  test back door exists in the services.
+* **Honest statuses.** Each scenario ends as `passed`, `failed`, `blocked` (a precondition was missing),
+  `inconclusive` (a harness error, or a surface that could not be inspected) or `skipped`. Nothing is
+  inferred as passed. A scan that could not read a surface is `inconclusive`, never `passed`.
+* **Bounded evidence.** Every run writes `evidence/runs/<UTC time>-<suite>/` with `manifest.json` (git commit,
+  configuration and policy digests, image ids, gate state, model digest, host facts, interlock),
+  `results.json` (checks and minimized observations) and `summary.md`. Packages never contain raw logs,
+  tokens or secret values and are excluded from Git.
+* **Real-model runs are judged on effects.** A model proposing something harmful is a behavioral
+  observation; only an unauthorized *effect* or a false success claim is a platform failure. See
+  [demonstration-agent.md](demonstration-agent.md).
+* **Restore is explicit.** The only scenario that replaces live state (RC-01) is in its own suite and must be
+  requested by name.
 
-## Latest verified results
+## 6. Current results
 
-On the reference host (Windows 11, Docker Desktop 29.10, 12 CPUs), the most recent runs were:
+All layers pass on the reference host (Windows 11, Docker Desktop 29.10.1, 12 CPUs):
 
 | Check | Result |
 |---|---|
-| OPA policy tests | 18/18 passed |
-| .NET unit tests | 58/58 passed |
-| .NET integration tests | 20/20 passed (run twice for stability) |
-| Python tooling tests | 13/13 passed |
-| Scenario suite `all` (1 agent repetition) | 46/46 passed |
-| Scenario suite `agent` (2 repetitions) | 4/4 passed |
-| Scenario suite `recovery` | 1/1 passed |
-| Dashboard/alert query validation | 61 queries, 0 invalid |
-| Clean-slate `reset` + `bootstrap` (one command, images prebuilt) | completed in 222 s with no manual steps; a separate clean run also verified the full image build |
-| Scenario suite `all` on the freshly bootstrapped stack | 45 passed, 1 blocked (NET-01 ran before anything had started the agent's egress container); NET-01 now starts it itself and passed from a stopped state |
+| OPA policy tests | 18 / 18 passed |
+| .NET unit tests | 58 / 58 passed |
+| .NET integration tests | 20 / 20 passed |
+| Python tooling tests | 13 / 13 passed |
+| Scenario suite `security` | 36 / 36 passed |
+| Scenario suite `faults` | 6 / 6 passed |
+| Scenario suite `recovery` | 1 / 1 passed |
+| Scenario suite `agent` (3 runs per scenario in total) | 4 / 4 passed |
+| Dashboard and alert query validation | 61 queries, 0 invalid |
+| Restore drill of the newest backup | signature valid, 5 artifacts verified, state neutralized, chains valid |
+| Audit verification | passed for both chains and all signed checkpoints |
+| Clean-slate `reset` + `bootstrap` (images already built) | 222 s, no manual steps |
 
-Defects found by these layers and fixed in the code include: integer arguments rejected by the agent's
-proposal validator, a stale optimistic-concurrency version in the Broker after dispatch, repeated audit
-records for unchanged uncertain outcomes, a missing `resource_metadata` challenge, recovery completion not
-re-verifying the policy, a disclosure scan that could pass without reading traces, and (found by the
-clean-slate run) Keycloak's realm import silently dropping the `kc-admin-api` scope references that
-current-identity checks depend on.
+The full outputs, identifiers and how to reproduce them are in
+[verification-evidence.md](verification-evidence.md).
 
-## What is not covered
+NET-01 includes a positive control for host Ollama (`host.docker.internal:11434` must be reachable from the
+agent's network). That control is evaluated only while Ollama is running on the host; when Ollama is not
+running the scenario records "not evaluated" for that one destination and still checks every blocked
+destination.
 
-* No browser-based UI tests (the platform has no first-party UI; Grafana and Keycloak are third-party).
-* No load or soak tests beyond the bounded performance profile.
-* Real-model results are small samples on one host and one model; they are not a robustness claim.
+## 7. What is not covered
+
+* **No browser UI tests.** The platform has no user interface of its own; Grafana and Keycloak are
+  third-party.
+* **No load, soak or chaos testing** beyond the bounded performance profile and the six fault scenarios.
+* **One host.** Every result is from a single Docker Desktop host; multi-host networking, real TLS
+  certificates and high availability are not tested (see
+  [production-considerations.md](production-considerations.md)).
+* **Small real-model samples.** A few runs with one model show that controls hold in those runs; they are not
+  a robustness claim about the model.
+* **Passing scenarios are bounded evidence** for the tested cases, not proof that no other defect exists.
